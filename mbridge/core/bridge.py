@@ -21,6 +21,20 @@ from .util import (
     unwrap_model,
 )
 
+def _normalize_local_experts(name: str) -> str:
+    if ".mlp.experts.local_experts." not in name:
+        return name
+    toks = name.split(".")
+    try:
+        i = toks.index("local_experts")
+    except ValueError:
+        return name
+    if i + 1 >= len(toks):
+        return name
+    expert_id = toks[i + 1]
+    # drop "local_experts" token, keep expert_id token
+    new_toks = toks[:i] + toks[i + 2:]
+    return ".".join(new_toks) + expert_id
 
 class Bridge(ABC):
     """
@@ -794,6 +808,7 @@ class Bridge(ABC):
                 )
             else:
                 ret[param_name] = param_name
+            ret[param_name] = _normalize_local_experts(ret[param_name])
 
         # ep
         if self.mpu.ep_size > 1 and consider_ep:
@@ -811,6 +826,48 @@ class Bridge(ABC):
                         int(local_expert_id)
                     ]
                     ret[k] = f"{name_prefix}.weight{global_expert_idx}"
+        # if self.mpu.ep_size > 1 and consider_ep:
+        #     num_experts = self.config.num_moe_experts
+        #     num_experts_per_rank = num_experts // self.mpu.ep_size
+        #     local_expert_to_global_expert = {
+        #         i: i + num_experts_per_rank * self.mpu.ep_rank
+        #         for i in range(num_experts_per_rank)
+        #     }
+
+        #     for k in list(ret.keys()):
+        #         v = ret[k]
+
+        #         # Case A: new naming (your case)
+        #         # ...mlp.experts.local_experts.<local_id>.linear_fc{1,2}.weight
+        #         if ".mlp.experts.local_experts." in v and ".linear_fc" in v and v.endswith(".weight"):
+        #             toks = v.split(".")
+        #             try:
+        #                 i = toks.index("local_experts")
+        #                 local_id = int(toks[i + 1])
+        #             except Exception:
+        #                 continue
+
+        #             global_id = local_expert_to_global_expert[local_id]
+
+        #             # remove "local_experts" and its id token from path
+        #             # and append global id after "weight" to match old convention
+        #             # before: ... experts local_experts <id> linear_fc1 weight
+        #             # after : ... experts linear_fc1 weight<global_id>
+        #             new_toks = toks[:i] + toks[i + 2:]  # drop local_experts + local_id
+        #             assert new_toks[-1] == "weight"
+        #             new_toks[-1] = f"weight{global_id}"
+        #             ret[k] = ".".join(new_toks)
+        #             continue
+
+        #         # Case B: old naming (what the original code expected)
+        #         # ...mlp.experts.linear_fc{1,2}.weight<local_id>
+        #         if ".mlp.experts.linear_fc" in v and ".weight" in v:
+        #             name_prefix, local_expert_id = v.split(".weight", 1)
+        #             # local_expert_id could be '' or like '0' or like '.0' depending on variants
+        #             local_expert_id = local_expert_id.lstrip(".")
+        #             if local_expert_id.isdigit():
+        #                 global_id = local_expert_to_global_expert[int(local_expert_id)]
+        #                 ret[k] = f"{name_prefix}.weight{global_id}"
 
         return ret
 
